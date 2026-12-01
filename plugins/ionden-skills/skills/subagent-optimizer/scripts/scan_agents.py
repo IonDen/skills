@@ -46,16 +46,19 @@ except ModuleNotFoundError:  # Python 3.10: Codex files are listed as not scanne
 # legitimately list it; it is surfaced as a question instead (NESTED_AGENT_TOOL).
 SUBAGENT_DEAD_TOOLS = {
     "AskUserQuestion", "EndConversation", "EnterPlanMode", "ExitPlanMode",
-    "ScheduleWakeup", "TaskOutput", "WaitForMcpServers", "Workflow",
+    "propose_skills", "ScheduleWakeup", "WaitForMcpServers", "Workflow",
 }
-# Names from older Claude Code releases that no longer appear in the tools reference.
+# Names from older Claude Code releases. `TaskOutput` was removed in v2.1.277;
+# Claude now reads a background task's output file with `Read`.
 LEGACY_TOOL_NAMES = {
     "Task": "Agent", "LS": "Glob or Read", "NotebookRead": "Read",
     "MultiEdit": "Edit", "BashOutput": "Monitor", "KillShell": "TaskStop",
+    "TaskOutput": "Read",
 }
 # Removed from background subagents (the default) whether inherited or listed.
+# Background subagents keep `LSP` (since Claude Code v2.1.280).
 BACKGROUND_STRIPPED_TOOLS = {
-    "TaskCreate", "TaskGet", "TaskUpdate", "TaskList", "ListAgents", "LSP",
+    "TaskCreate", "TaskGet", "TaskUpdate", "TaskList", "ListAgents",
     "ListMcpResourcesTool", "ReadMcpResourceTool",
 }
 # File-writing tools (presence on an agent that declares it doesn't write is a smell).
@@ -66,11 +69,23 @@ MUTATING_TOOLS = WRITE_FILE_TOOLS | {"Bash"}
 # given model accepts varies, so this is only the outer set.
 EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 TOP_EFFORT_LEVELS = {"xhigh", "max"}
-# Claude Code's effort table leaves Haiku out ("Models not listed here do not
-# support effort", code.claude.com/docs/en/model-config), so any model value
-# containing this (the `haiku` alias or a full Haiku ID) gets no effort advice.
-# `inherit` and other IDs are not resolved here and keep the ordinary checks.
-EFFORT_UNSUPPORTED_MODEL_MARK = "haiku"
+# Claude Code's effort table lists Haiku 5.5 (all five levels, default medium)
+# and no older Haiku ("Models not listed here do not support effort",
+# code.claude.com/docs/en/model-config). So a full Haiku ID other than 5.5
+# (claude-haiku-4-5, claude-3-5-haiku-...) gets no effort advice. The bare
+# `haiku` alias is Haiku 5.5 on the Anthropic API and Haiku 4.5 on the other
+# providers in that page's alias table: it keeps the ordinary checks, and its
+# effort messages carry HAIKU_ALIAS_NOTE. `inherit` and other IDs are not
+# resolved here and keep the ordinary checks.
+HAIKU_ALIAS = "haiku"
+HAIKU_WITH_EFFORT = re.compile(r"haiku-5-5")
+HAIKU_ALIAS_NOTE = (" `haiku` is Haiku 5.5 on the Anthropic API, which takes effort, and "
+                    "Haiku 4.5 on other providers, which does not.")
+
+
+def _model_without_effort(model: str) -> bool:
+    m = model.strip().lower()
+    return "haiku" in m and m != HAIKU_ALIAS and not HAIKU_WITH_EFFORT.search(m)
 # An explicit "I don't write/edit/change code" statement in the BODY is a
 # high-signal read-only mandate. Matching role words in the NAME instead caused
 # false positives (e.g. "plan-driven-coder" matched "plan" yet genuinely codes),
@@ -610,7 +625,8 @@ def flag_agent(a: dict, body_limit: int, desc_limit: int) -> list[dict]:
             "No `model`: defaults to `inherit` (uses parent's model). Pin "
             "haiku for mechanical/read-only, or sonnet/opus if competence is fixed.")
 
-    if EFFORT_UNSUPPORTED_MODEL_MARK in a["model"].lower():
+    alias_note = HAIKU_ALIAS_NOTE if a["model"].strip().lower() == HAIKU_ALIAS else ""
+    if _model_without_effort(a["model"]):
         if a["effort"]:
             add("low", "EFFORT_UNSUPPORTED",
                 f"effort {a['effort']} on `{a['model']}`: the pinned model does not support "
@@ -619,7 +635,7 @@ def flag_agent(a: dict, body_limit: int, desc_limit: int) -> list[dict]:
     elif not a["effort"]:
         add("low", "EFFORT_INHERIT",
             "No `effort`: runs at the session's effort level. Pin it with the model "
-            "when the job's depth is fixed (low for lookups, high for planners).")
+            "when the job's depth is fixed (low for lookups, high for planners)." + alias_note)
     elif a["effort"] not in EFFORT_LEVELS:
         add("med", "EFFORT_INVALID",
             f"effort '{a['effort']}' is not one of low, medium, high, xhigh, max.")
@@ -627,7 +643,11 @@ def flag_agent(a: dict, body_limit: int, desc_limit: int) -> list[dict]:
           and not {_base_name(t) for t in a["tools"]} & MUTATING_TOOLS):
         add("low", "HIGH_EFFORT_READONLY",
             f"effort {a['effort']} on a read-only agent. Does the job need it? "
-            "A lower level is a candidate to verify on its real task.")
+            "A lower level is a candidate to verify on its real task." + alias_note)
+    elif alias_note:
+        add("info", "HAIKU_ALIAS_EFFORT",
+            f"effort {a['effort']} on `haiku` applies only where the alias resolves to a model "
+            "that takes effort." + alias_note)
 
     if not a["description"].strip():
         add("high", "MISSING_DESCRIPTION",

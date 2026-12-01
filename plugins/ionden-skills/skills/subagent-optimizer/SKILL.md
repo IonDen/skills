@@ -14,7 +14,7 @@ description: >-
   .codex/agents", "make my agents cheaper".
 license: MIT
 metadata:
-  version: "1.4.2"
+  version: "1.4.3"
   author: IonDen
 ---
 
@@ -89,8 +89,9 @@ floor in `tool-catalog.md`. Then:
   ("body never edits files — drop `Edit`/`Write`? keep `Bash`?") rather than removing
   silently. Breaking an agent costs far more than a slightly wide list.
 - Remove dead entries (`AskUserQuestion`, `Workflow`, `EndConversation`,
-  `ScheduleWakeup`, `EnterPlanMode`) outright — subagents can never use them. Rename
-  legacy names (`Task` → `Agent`). Two tools are conditional, not dead: `ExitPlanMode`
+  `ScheduleWakeup`, `EnterPlanMode`, `propose_skills`) outright — subagents can never
+  use them. Rename legacy names (`Task` → `Agent`; `TaskOutput`, removed in Claude
+  Code v2.1.277, → `Read` of the task's output file). Two tools are conditional, not dead: `ExitPlanMode`
   is valid when the agent sets `permissionMode: plan` (the scanner already honours
   this), and `Agent` is valid when the body delegates — nested subagents are on by
   default, so keep it in that case and ask otherwise. A parameterised form such as
@@ -129,12 +130,16 @@ mechanical work (formatting, mechanical checks, lookups); read-only is not by it
 a reason to downgrade — a security review or an architecture analysis reads only and
 still needs a strong model. `effort` (`low` to `max`) sets how hard the model
 reasons; without it the agent runs at the session's level. Starting points:
-read-only search or filter workers get `haiku` (no effort field) or a larger model
-at low or medium; implementation workers medium; planners, architects, and
+read-only search or filter workers get `haiku` or a larger model at low or medium;
+implementation workers medium; planners, architects, and
 reviewer or security agents that trace complex logic a strong model at high; `xhigh` or `max` only for long-running or the
 hardest work, and only if the user confirms the job needs it. Levels depend on the
-model (see `best-practices.md`). When the pinned model does not support effort
-(Haiku), say that the field has no effect while that model runs the agent; a
+model (see `best-practices.md`). Claude Haiku 5.5 takes all five levels and defaults
+to `medium`; Haiku 4.5 takes none. The `haiku` alias is Haiku 5.5 on the Anthropic
+API and Haiku 4.5 on the other providers in Claude Code's alias table, so for an
+agent on the alias say which of the two your effort advice assumes. When the pinned
+model does not support effort (Haiku 4.5 or an older Haiku ID), say that the field
+has no effect while that model runs the agent; a
 per-invocation model override can still change the model, so this is a note, not
 a rule, and don't press for removing the field. Flag complex agents left on
 default `inherit`: they run on whatever model the session uses, which can be too
@@ -148,10 +153,11 @@ per account). The per-model ranges come from Codex's bundled model catalog, as
 reported from the source
 (https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/models-manager/models.json),
 not from the docs, apart from Luna's "up to Max, but not Ultra". Starting points
-from the Codex docs: `gpt-6-sol` at medium for demanding agents; `gpt-6-luna` for
-narrow, repeatable, high-volume work (the docs' examples run it at high); high
-effort for reviewer or security agents that trace complex logic, whatever the
-model; low when speed matters most. Avoid `max` and `ultra` unless the user
+from the Codex docs: when the parent agent runs GPT-6.2 Astra or GPT-6.2 Sol, start
+the subagent on the same model and effort; `gpt-6.2-sol` for everyday agents that
+plan, use tools and check their work; `gpt-6-luna` at high for narrow, repeatable,
+high-volume work; GPT-6 Astra at low; high effort for reviewer or security agents
+that trace complex logic, whatever the model; low when speed matters most. Avoid `max` and `ultra` unless the user
 confirms the job needs them. Effort names do not
 map across model generations or to Claude's scale. For fleet-wide defaults, suggest
 `[agents] default_subagent_model` / `default_subagent_reasoning_effort` in
@@ -164,8 +170,10 @@ custom agents run in local Codex clients, not Codex cloud. `sandbox_mode`,
 on Codex 0.149 and later and still apply on older versions: report that and leave
 them in place, never propose removing them. That split is reported from the Codex
 source
-(https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/core/src/agent/role.rs);
-the docs still list `sandbox_mode` and `mcp_servers` as keys an agent file may set.
+(https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/core/src/agent/role.rs).
+The Codex docs agree for current versions: these settings "don't override the parent
+configuration when placed in a custom agent file", and MCP servers are configured in
+the parent session.
 A standalone agent file needs `name`, `description` and `developer_instructions`;
 a declared role may take its name and description from its `[agents.<name>]`
 table, and never add or change `name` on one. A Claude key (`tools`, `effort`,

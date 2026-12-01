@@ -41,11 +41,13 @@ def test_write_on_readonly_keeps_edit_write_for_memory_agents(scan, agent_file):
 
 
 def test_dead_tool_entry_covers_documented_blacklist(scan, agent_file):
-    # Bug caught: leaving Workflow / TaskOutput / EndConversation out of SUBAGENT_DEAD_TOOLS.
-    p = agent_file("a", "description: Use when x\ntools: Read, Workflow, TaskOutput, EndConversation, AskUserQuestion\n")
+    # Bug caught: `propose_skills` is not flagged as a removed tool (missing from SUBAGENT_DEAD_TOOLS),
+    # and leaving Workflow / EndConversation / WaitForMcpServers out of it.
+    p = agent_file("a", "description: Use when x\ntools: Read, Workflow, propose_skills, EndConversation, "
+                        "AskUserQuestion, WaitForMcpServers\n")
     msg = flags_of(scan, p)["DEAD_TOOL_ENTRY"]["message"]
-    for dead in ("Workflow", "TaskOutput", "EndConversation", "AskUserQuestion"):
-        assert dead in msg
+    for dead in ("Workflow", "propose_skills", "EndConversation", "AskUserQuestion", "WaitForMcpServers"):
+        assert dead in msg, dead
 
 
 def test_skill_md_files_are_not_scanned_as_agents(scan, tmp_path):
@@ -105,10 +107,13 @@ def test_legacy_tool_names_get_a_rename_flag(scan, agent_file):
 
 
 def test_background_stripped_tools_are_flagged_low(scan, agent_file):
-    # Bug caught: omitting BACKGROUND_STRIPPED_TOOLS lets TaskCreate/LSP pass on a background agent.
+    # Bug caught: omitting BACKGROUND_STRIPPED_TOOLS lets TaskCreate pass on a background agent.
     p = agent_file("a", "description: Use when x\ntools: Read, TaskCreate, LSP\n")
     f = flags_of(scan, p)["BACKGROUND_STRIPPED"]
-    assert f["severity"] == "low" and "TaskCreate" in f["message"] and "LSP" in f["message"]
+    assert f["severity"] == "low" and "TaskCreate" in f["message"]
+    # Bug caught: `LSP` is still in BACKGROUND_STRIPPED_TOOLS, though background subagents keep it.
+    assert "LSP" not in f["message"]
+    assert "BACKGROUND_STRIPPED" not in flags_of(scan, agent_file("b", "description: Use when x\ntools: Read, LSP\n"))
 
 
 def test_tools_tokenizer_handles_flow_lists_quotes_and_comments(scan, agent_file):
@@ -234,9 +239,12 @@ def test_hash_inside_a_tool_specifier_is_not_a_comment(scan, agent_file):
     assert scan.parse_agent(p)["tools"] == ['Bash(echo "#x")', "Read"]
 
 
-def test_task_output_is_dead_not_legacy(scan):
-    # Bug caught: listing TaskOutput in both sets makes the catalog and the scanner disagree.
-    assert "TaskOutput" in scan.SUBAGENT_DEAD_TOOLS and "TaskOutput" not in scan.LEGACY_TOOL_NAMES
+def test_task_output_is_legacy_not_dead(scan, agent_file):
+    # Bug caught: `TaskOutput` (removed from Claude Code in v2.1.277) is still reported as a dead
+    # entry instead of a legacy name whose replacement is `Read` of the task's output file.
+    flags = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read, TaskOutput\n"))
+    assert "DEAD_TOOL_ENTRY" not in flags
+    assert "TaskOutput -> Read" in flags["LEGACY_TOOL_NAME"]["message"]
 
 
 # --- external audit R1/R2/R3/R5 -------------------------------------------
@@ -348,18 +356,69 @@ def test_reports_show_effort_next_to_the_model(scan, agent_file):
     assert data["agents"][0]["effort"] == "max"
 
 
-def test_haiku_does_not_get_effort_inherit(scan, agent_file):
-    # Bug caught: checking EFFORT_INHERIT before the model asks a haiku agent to pin a level it ignores.
-    haiku = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: haiku\n"))
-    assert "EFFORT_INHERIT" not in haiku and "EFFORT_UNSUPPORTED" not in haiku
+def test_haiku_4_5_does_not_get_effort_inherit(scan, agent_file):
+    # Bug caught: checking EFFORT_INHERIT before the model asks a Haiku 4.5 agent to pin a level it ignores.
+    old = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: claude-haiku-4-5\n"))
+    assert "EFFORT_INHERIT" not in old and "EFFORT_UNSUPPORTED" not in old
     for model in ("inherit", "sonnet", "claude-opus-5-5"):
         other = flags_of(scan, agent_file(f"m-{model}", f"description: Use when x\ntools: Read\nmodel: {model}\n"))
         assert "EFFORT_INHERIT" in other, model
 
 
+def test_haiku_5_5_takes_effort(scan, agent_file):
+    # Bug caught: every model value containing "haiku" is treated as effort-less, so Haiku 5.5,
+    # which takes all five levels, gets no EFFORT_INHERIT and a wrong EFFORT_UNSUPPORTED.
+    unset = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: claude-haiku-5-5\n"))
+    assert "EFFORT_INHERIT" in unset and "EFFORT_UNSUPPORTED" not in unset
+    pinned = flags_of(scan, agent_file("b", "description: Use when x\ntools: Read, Grep\nmodel: claude-haiku-5-5\neffort: max\n"))
+    assert "EFFORT_UNSUPPORTED" not in pinned and "HIGH_EFFORT_READONLY" in pinned
+
+
+def test_haiku_alias_gets_effort_checks_with_the_provider_note(scan, agent_file):
+    # Bug caught: the bare `haiku` alias is treated as effort-less, although it is Haiku 5.5 on the
+    # Anthropic API; and the message drops the note that other providers resolve it to Haiku 4.5.
+    unset = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: haiku\n"))
+    assert "EFFORT_UNSUPPORTED" not in unset
+    msg = unset["EFFORT_INHERIT"]["message"]
+    assert "Haiku 5.5 on the Anthropic API" in msg and "Haiku 4.5" in msg
+    pinned = flags_of(scan, agent_file("b", "description: Use when x\ntools: Read, Grep\nmodel: haiku\neffort: max\n"))
+    assert "EFFORT_UNSUPPORTED" not in pinned
+    assert "Haiku 4.5" in pinned["HIGH_EFFORT_READONLY"]["message"]
+
+
+@pytest.mark.parametrize("model", ["sonnet", "claude-haiku-5-5"])
+def test_only_the_bare_haiku_alias_gets_the_provider_note(scan, agent_file, model):
+    # Bug caught: the note is attached to any model, or to any value containing "haiku", so a pinned
+    # Haiku 5.5 or a Sonnet agent is told its model may be Haiku 4.5.
+    unset = flags_of(scan, agent_file("a", f"description: Use when x\ntools: Read\nmodel: {model}\n"))
+    assert "Haiku 4.5" not in unset["EFFORT_INHERIT"]["message"]
+    pinned = flags_of(scan, agent_file("b", f"description: Use when x\ntools: Read, Grep\nmodel: {model}\neffort: max\n"))
+    assert "Haiku 4.5" not in pinned["HIGH_EFFORT_READONLY"]["message"]
+    medium = flags_of(scan, agent_file("c", f"description: Use when x\ntools: Read\nmodel: {model}\neffort: medium\n"))
+    assert "HAIKU_ALIAS_EFFORT" not in medium
+
+
+@pytest.mark.parametrize("model", ["haiku", '" haiku "', "HAIKU"])
+def test_haiku_alias_with_a_valid_effort_gets_the_provider_note(scan, agent_file, model):
+    # Bug caught: `haiku` with a valid effort gets no flag at all, so the user never learns the field does
+    # nothing where the alias is Haiku 4.5; a quoted padded value is read as a full ID that takes no effort.
+    flags = flags_of(scan, agent_file("a", f"description: Use when x\ntools: Read\nmodel: {model}\neffort: medium\n"))
+    assert "EFFORT_UNSUPPORTED" not in flags
+    assert flags["HAIKU_ALIAS_EFFORT"]["severity"] == "info"
+    msg = flags["HAIKU_ALIAS_EFFORT"]["message"]
+    assert "Haiku 5.5 on the Anthropic API" in msg and "Haiku 4.5 on other providers" in msg
+
+
+def test_dotted_haiku_5_5_is_not_a_model_that_takes_effort(scan, agent_file):
+    # Bug caught: the Haiku 5.5 pattern also accepts "5.5", a spelling no Claude model ID uses, so an
+    # unknown ID gets the effort checks of a model that takes effort.
+    flags = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: claude-haiku-5.5\neffort: low\n"))
+    assert flags["EFFORT_UNSUPPORTED"]["severity"] == "low"
+
+
 def test_effort_set_on_haiku_is_unsupported(scan, agent_file):
-    # Bug caught: validating effort without looking at the model lets `effort: max` on haiku pass as HIGH_EFFORT_READONLY.
-    p = agent_file("a", "description: Use when x\ntools: Read, Grep\nmodel: haiku\neffort: max\n")
+    # Bug caught: validating effort without looking at the model lets `effort: max` on Haiku 4.5 pass as HIGH_EFFORT_READONLY.
+    p = agent_file("a", "description: Use when x\ntools: Read, Grep\nmodel: claude-haiku-4-5\neffort: max\n")
     flags = flags_of(scan, p)
     assert flags["EFFORT_UNSUPPORTED"]["severity"] == "low"
     # Bug caught: stating an absolute "ignores effort, drop it" when a per-invocation model
@@ -372,12 +431,14 @@ def test_effort_set_on_haiku_is_unsupported(scan, agent_file):
     assert "EFFORT_UNSUPPORTED" not in sonnet and "HIGH_EFFORT_READONLY" in sonnet
 
 
-def test_haiku_full_model_id_is_treated_like_the_alias(scan, agent_file):
-    # Bug caught: matching only the exact alias `haiku` misses `claude-haiku-4-5`, which has no effort either.
-    unset = flags_of(scan, agent_file("a", "description: Use when x\ntools: Read\nmodel: claude-haiku-4-5\n"))
-    assert "EFFORT_INHERIT" not in unset
-    pinned = flags_of(scan, agent_file("b", "description: Use when x\ntools: Read\nmodel: claude-haiku-4-5\neffort: low\n"))
-    assert pinned["EFFORT_UNSUPPORTED"]["severity"] == "low"
+def test_older_haiku_ids_take_no_effort(scan, agent_file):
+    # Bug caught: recognising only the `haiku-4` form misses older IDs such as `claude-3-5-haiku-20241022`,
+    # which is not on Claude Code's list of models that take effort either.
+    for model in ("claude-haiku-4-5", "claude-3-5-haiku-20241022"):
+        unset = flags_of(scan, agent_file(f"a{model}", f"description: Use when x\ntools: Read\nmodel: {model}\n"))
+        assert "EFFORT_INHERIT" not in unset, model
+        pinned = flags_of(scan, agent_file(f"b{model}", f"description: Use when x\ntools: Read\nmodel: {model}\neffort: low\n"))
+        assert pinned["EFFORT_UNSUPPORTED"]["severity"] == "low", model
 
 
 # --- Codex custom agents (.codex/agents/*.toml) ----------------------------

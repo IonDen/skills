@@ -66,7 +66,7 @@ Held-out should prompts, hits out of scored runs (n/a left out):
 |---|---|---|---|
 | writing-tests-that-can-fail | current (Phase 1) | 8 / 21 | 2 / 16 |
 | writing-tests-that-can-fail | current+snippet | 24 / 24 | 24 / 24 |
-| writing-tests-that-can-fail | current-crowded | 12 / 24 | not run |
+| writing-tests-that-can-fail | current-crowded[^crowd] | 12 / 24 | not run |
 | writing-tests-that-can-fail | current (Phase 2) | 8 / 21 | not run |
 | writing-tests-that-can-fail | candidate | 9 / 21 | not run |
 | writing-tests-that-can-fail | current+snippet2 | 22 / 22 | not run |
@@ -79,7 +79,7 @@ Near-miss prompts, false loads out of runs:
 |---|---|---|---|
 | writing-tests-that-can-fail | current (Phase 1) | 0 / 15 | 0 / 15 |
 | writing-tests-that-can-fail | current+snippet | 2 / 15 | 0 / 15 |
-| writing-tests-that-can-fail | current-crowded | 0 / 15 | not run |
+| writing-tests-that-can-fail | current-crowded[^crowd] | 0 / 15 | not run |
 | writing-tests-that-can-fail | current (Phase 2, held-out + fresh) | 0 / 50 | not run |
 | writing-tests-that-can-fail | candidate (held-out) | 0 / 25 | not run |
 | writing-tests-that-can-fail | current+snippet2 (held-out + fresh) | 0 / 50 | not run |
@@ -119,3 +119,4 @@ python3 decide.py recorded/<date>/verdicts.jsonl
 
 [^net]: Per prompt, the arm with more hits out of its 3 runs wins. The net count is prompts won minus prompts lost.
 [^pooled]: Hits summed over the prompts that have scored runs in both arms, which is why the figure can be smaller than the difference of the table totals.
+[^crowd]: The plugin names in the `crowd` field of these rows were replaced by the labels `other-plugin-1` and `other-plugin-2` on 2026-12-01; the counts are unchanged.

@@ -1,6 +1,7 @@
 """The trigger-eval runner: session command, run matrix, budget, resume, records."""
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -185,6 +186,9 @@ def test_resume_skips_recorded_cells(trigger_runner, tmp_path):
     kw = dict(out=tmp_path, prompts=toy_prompts(), prices={"opus": 0.01, "sonnet": 0.01}, cli_version="test")
     trigger_runner.run_phase(1, cap=2.0, launch_fn=fake_launch(cost=0.2), **kw)
     first = len(records(tmp_path))
+    # Bug caught: the cap never stopping the first run (or stopping it before any cell), so the
+    # resume below has nothing or everything left to do and the test passes without resuming.
+    assert 0 < first < 42
     second = fake_launch(cost=0.2)
     trigger_runner.run_phase(1, cap=100, launch_fn=second, **kw)
     assert len(second.calls) == 42 - first
@@ -253,6 +257,18 @@ def test_session_ending_on_the_turn_cap_is_inconclusive(trigger_runner):
     assert rec["outcome"] == "inconclusive"
 
 
+def test_session_ending_on_the_budget_cap_is_inconclusive(trigger_runner):
+    # Bug caught: run_cell treating only error_max_turns as a cap, so a session stopped by
+    # --max-budget-usd is scored n/a (or invalid) instead of inconclusive.
+    sample = TRIGGER_DIR / "samples" / "max_budget.jsonl"
+
+    def budget_capped(cmd, cwd, stop, timeout):
+        return sample.read_text(encoding="utf-8").splitlines(keepends=True), False
+    rec = trigger_runner.run_cell(trigger_runner.Cell("b", "current", "opus", 0), toy_prompts()[1],
+                                  budget_capped, [], [], "test")
+    assert rec["outcome"] == "inconclusive" and rec["cost_usd"] == 2.0
+
+
 def test_run_cell_stops_the_session_at_the_load(trigger_runner):
     # Bug caught: run_cell's stop callback never firing, so every session runs to the turn cap.
     launch = fake_launch(cost=0.01, load_for=("b",), extra_turns=5)
@@ -315,11 +331,57 @@ def test_current_arm_uses_the_repo_plugin(trigger_runner, tmp_path):
     assert trigger_runner.plugin_dirs("current+snippet", tmp_path, [tmp_path / "x"]) == [trigger_runner.PLUGIN]
 
 
-def test_crowded_arm_adds_competitors_and_filler(trigger_runner, tmp_path):
-    crowd = [tmp_path / "superpowers"]
+def test_crowded_arm_adds_other_plugins_and_filler(trigger_runner, tmp_path):
+    crowd = [tmp_path / "other-plugin"]
     dirs = trigger_runner.plugin_dirs("current-crowded", tmp_path / "work", crowd)
     assert dirs[:2] == [trigger_runner.PLUGIN, crowd[0]]
     assert len(list((dirs[2] / "skills").glob("*/SKILL.md"))) == 60
+
+
+def _crowd_plugin(root, name, version):
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name, "version": version}))
+    return d
+
+
+def test_crowd_records_carry_labels_not_names(trigger_runner, tmp_path, capsys):
+    # Bug caught: record() writes each crowd plugin's real name@version, so the next crowded run puts
+    # other plugins' names into a public record.
+    plugins = tmp_path / "plugins"
+    crowd = [_crowd_plugin(plugins, "alpha", "1.2.0"), _crowd_plugin(plugins, "beta", "3.4.5")]
+    out = tmp_path / "out"
+    trigger_runner.run_phase(1, cap=100, out=out, crowd=crowd, prompts=toy_prompts(), launch_fn=fake_launch(cost=0.01),
+                             prices={"opus": 0.1, "sonnet": 0.1}, cli_version="test")
+    rs = records(out)
+    crowded = [r for r in rs if r["arm"] == "current-crowded"]
+    assert len(crowded) == 6  # opus b and c, three reps each
+    assert {tuple(r["crowd"]) for r in crowded} == {("other-plugin-1", "other-plugin-2")}
+    assert {tuple(r["crowd"]) for r in rs if r["arm"] != "current-crowded"} == {()}
+    text = (out / "verdicts.jsonl").read_text()
+    assert "alpha" not in text and "beta" not in text
+    logged = capsys.readouterr()
+    assert "alpha@1.2.0" in logged.out + logged.err and "beta@3.4.5" in logged.out + logged.err
+
+
+RECORDED = TRIGGER_DIR / "recorded"
+LABEL = re.compile(r"other-plugin-[1-9][0-9]*")
+
+
+def test_recorded_crowd_values_are_labels(trigger_runner):
+    # Bug caught: a recorded verdict names a real crowd plugin instead of an ordinal label.
+    files = sorted(RECORDED.glob("*/verdicts.jsonl"))
+    assert len(files) >= 2
+    bad, labelled = [], defaultdict(int)
+    for f in files:
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            crowd = json.loads(line)["crowd"]
+            bad += [f"{f.parent.name}/{f.name}:{n}: {c}" for c in crowd if not LABEL.fullmatch(c)]
+            if crowd:
+                labelled[(f.parent.name, tuple(crowd))] += 1
+    assert bad == []
+    # the 2026-10-22 crowded arm ran with two other plugins; redacting them to [] would hide the arm
+    assert labelled == {("2026-10-22", ("other-plugin-1", "other-plugin-2")): 39}
 
 
 def test_filler_plugin_is_deterministic(trigger_runner, tmp_path):

@@ -10,7 +10,7 @@ description: >-
   tests pass", "fix the failing test", "increase coverage", "mock this".
 license: MIT
 metadata:
-  version: "1.0.1"
+  version: "1.1.0"
   author: IonDen
 ---
 
@@ -92,6 +92,10 @@ Before you keep a test, break the code on purpose and watch the test go red:
 - swallow an error instead of raising it.
 
 Or run the ecosystem's mutation tool (`references/languages/<language>.md` names it). Every mutant that survives gets a new test, or a written reason it is equivalent (no observable difference) or not worth catching. A test that passed on its first run, before you ever saw it fail, has proved nothing yet.
+
+Before you trust a pass or a kill:
+
+- A mutant is killed only when a test fails on its own assertion. Read the failure: an import error, a syntax error or a collection error means the change broke the module, not that a test caught it.
 
 ## When a test goes red
 

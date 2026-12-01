@@ -3,11 +3,13 @@
 Distilled from the official docs (https://code.claude.com/docs/en/sub-agents,
 .../tools-reference, .../costs) and the API tool-search docs
 (https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool),
-checked 2026-09. Each rule is checkable against one agent file. Severity in
-brackets. The scan script raises codes in CAPS; this file explains the *why* and
-the fix. Claude Code's own `/doctor` reports unused skills, MCP servers and plugins
-against their context cost; it does not look at agents, which is the gap this
-skill fills.
+checked 2026-09. The `DEAD_TOOL_ENTRY`, `LEGACY_TOOL_NAME` and `BACKGROUND_STRIPPED`
+tool lists were checked again on 2026-12-01 against the subagents page and the tools
+reference; the effort and Codex sections carry their own dates. Each rule is
+checkable against one agent file. Severity in brackets. The scan script raises codes
+in CAPS; this file explains the *why* and the fix. Claude Code's own `/doctor`
+reports unused skills, MCP servers and plugins against their context cost; it does
+not look at agents, which is the gap this skill fills.
 
 ## Why this matters (token economy)
 
@@ -44,18 +46,20 @@ skill fills.
   from a memory-enabled agent; doing so silently breaks memory upkeep. `NotebookEdit`
   is still droppable (memory files are Markdown, not notebooks).
 - `[med] DEAD_TOOL_ENTRY` — tools on the documented subagent blacklist
-  (`AskUserQuestion`, `EndConversation`, `EnterPlanMode`, `ScheduleWakeup`, `TaskOutput`,
-  `WaitForMcpServers`, `Workflow`, and `ExitPlanMode` unless the agent sets
-  `permissionMode: plan`, which the scanner checks). Remove.
+  (`AskUserQuestion`, `EndConversation`, `EnterPlanMode`, `propose_skills`,
+  `ScheduleWakeup`, `WaitForMcpServers`, `Workflow`, and `ExitPlanMode` unless the agent
+  sets `permissionMode: plan`, which the scanner checks). Remove.
 - `[med] LEGACY_TOOL_NAME` — a name from an older release (`Task`, `LS`, `MultiEdit`,
-  `NotebookRead`, `BashOutput`, `KillShell`). Rename to the current tool after checking
-  the installed version.
+  `NotebookRead`, `BashOutput`, `KillShell`, and `TaskOutput`, which was removed in
+  v2.1.277; Claude now reads a background task's output file with `Read`). Rename to
+  the current tool after checking the installed version.
 - `[low] NESTED_AGENT_TOOL` — lists `Agent`. Nested subagents are on by default, so this
   is legitimate for an agent that delegates; it is dead at the depth limit or with
   nesting off. Ask keep-or-drop; never strip silently (see tool-catalog.md).
 - `[low] BACKGROUND_STRIPPED` — a tool the harness removes from background subagents
-  (`TaskCreate`/`TaskGet`/`TaskUpdate`/`TaskList`, `ListAgents`, `LSP`, MCP resource
-  tools). Only useful if the agent is launched in the foreground.
+  (`TaskCreate`/`TaskGet`/`TaskUpdate`/`TaskList`, `ListAgents`, MCP resource
+  tools). Only useful if the agent is launched in the foreground. `LSP` is not on
+  this list: background subagents keep it from Claude Code v2.1.280.
 - `[med] MANY_TOOLS` — >10 entries on a single-purpose agent; trim to what the body
   uses, or use `disallowedTools` if intent is "all except writes".
 - `[med]` Bash needed only for narrow ops (read-only git, SQL) → keep `Bash` but
@@ -77,34 +81,45 @@ skill fills.
 - A mechanical agent on `opus` is a downgrade candidate; a read-only agent is not
   automatically one (security review, architecture analysis). Any model change is a
   candidate until compared on the agent's real task.
-- Haiku lacks MCP tool-search (`tool_reference`); a Haiku agent relying on many
-  deferred MCP tools won't get on-demand loading.
 
 **effort** (inherits the session's level when omitted; recommend it with the model)
 
-Checked 2026-09-24 against the subagent docs, Claude Code's model configuration page
+Checked 2026-12-01 against the subagent docs, Claude Code's model configuration page
 (https://code.claude.com/docs/en/model-config#adjust-effort-level) and the API effort
 page (https://platform.claude.com/docs/en/build-with-claude/effort).
 
 - `[low] EFFORT_INHERIT` — no `effort`, so the agent runs at whatever level the
   session uses. Fine if intentional; pin it when the job's depth is fixed. Not raised
-  on a Haiku model, which has no effort levels.
-- `[low] EFFORT_UNSUPPORTED` — `effort` set on a Haiku model. The model
-  configuration page lists the models that take effort and says "Models not listed
-  here do not support effort"
-  (https://code.claude.com/docs/en/model-config#adjust-effort-level); Haiku is not
-  listed, so the pinned model does not support effort. This is a note, not a rule:
+  on Haiku 4.5 or an older Haiku ID, which take no effort.
+- `[low] EFFORT_UNSUPPORTED` — `effort` set on Haiku 4.5 or an older Haiku ID. The
+  model configuration page lists the models that take effort and says "Models not
+  listed here do not support effort"
+  (https://code.claude.com/docs/en/model-config#adjust-effort-level); Haiku 5.5 is
+  listed with all five levels, Haiku 4.5 is not. This is a note, not a rule:
   "the per-invocation `model` parameter" comes first in the subagent model order
   (https://code.claude.com/docs/en/sub-agents#choose-a-model), so a call can still
-  run the agent on a model that takes effort. The scanner treats any model value containing "haiku" (the
-  alias or a full ID) this way; `inherit` and other IDs get the ordinary checks.
+  run the agent on a model that takes effort. The scanner treats a full Haiku ID
+  other than 5.5 (`claude-haiku-4-5`, `claude-3-5-haiku-...`) this way. The bare
+  `haiku` alias gets the ordinary checks, with a note in the message: the page's
+  alias table maps it to Haiku 5.5 on the Anthropic API and to Haiku 4.5 on the
+  other providers it lists. `inherit` and other IDs get the ordinary checks.
 - `[med] EFFORT_INVALID` — a value outside `low`, `medium`, `high`, `xhigh`, `max`.
 - `[low] HIGH_EFFORT_READONLY` — `xhigh` or `max` on an agent whose tools are
   read-only (no `Edit`, `Write`, `NotebookEdit` or `Bash`). Ask whether the job needs
   it; a lower level is a candidate, not a finding.
-- Levels depend on the model. Claude Code lists all five for Fable 5.1/5, Opus
-  5.5/5/4.8/4.7 and Sonnet 5, drops `xhigh` on Opus 4.6 and Sonnet 4.6, and says
-  "Models not listed here do not support effort" (Haiku is not listed). An
+- `[info] HAIKU_ALIAS_EFFORT` — `model: haiku` with a valid `effort`, when no other
+  effort flag already carries the alias note. The model configuration page's alias
+  table maps `haiku` to Haiku 5.5 on the Anthropic API, which takes effort, and to
+  Haiku 4.5 on the other providers it lists, where the field does nothing. A note,
+  not a fix.
+- Levels depend on the model. Claude Code lists all five for the Fable models and for
+  Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5, Opus 4.8 and Opus 4.7, drops
+  `xhigh` on Opus 4.6 and Sonnet 4.6, and says "Models not listed here do not support
+  effort" (Haiku 4.5 is not listed). Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5
+  default to `medium`, Opus 4.7 to `xhigh`, the other listed models to `high`. The
+  API effort page says "Claude Haiku 5.5 supports all five effort levels, and
+  `medium` is the default."
+  Claude Code needs v2.1.293 or later for Haiku 5.5. An
   unsupported level falls back to "the highest supported level at or below the one
   you set". Frontmatter overrides the session level but not the
   `CLAUDE_CODE_EFFORT_LEVEL` environment variable, and `maxEffortLevel` or an
@@ -115,8 +130,9 @@ page (https://platform.claude.com/docs/en/build-with-claude/effort).
   coding problems, agentic tasks"; `xhigh` for "Long-running agentic and coding tasks
   (over 30 minutes) with token budgets in the millions"; `max` for "Tasks requiring
   the deepest possible reasoning and most thorough analysis".
-- Mapped to archetypes: read-only search or filter workers, `haiku` with no `effort`
-  field or a larger model at low or medium; implementation workers, medium;
+- Mapped to archetypes: read-only search or filter workers, `haiku` or a larger model
+  at low or medium (on Haiku 4.5 the `effort` field has no effect); implementation
+  workers, medium;
   planners, architects, and reviewer or security agents that trace complex logic, a
   strong model at high; `xhigh`/`max` only for long-running or hardest work the user
   confirms. The API page says to "Evaluate performance on your specific
@@ -156,8 +172,8 @@ page (https://platform.claude.com/docs/en/build-with-claude/effort).
 
 ## Codex custom agents (`.codex/agents/*.toml`)
 
-Checked 2026-09-24 against https://learn.chatgpt.com/docs/agent-configuration/subagents,
-https://learn.chatgpt.com/docs/models and
+Checked 2026-12-01 against https://learn.chatgpt.com/docs/agent-configuration/subagents
+and https://learn.chatgpt.com/docs/models, and 2026-09-24 against
 https://learn.chatgpt.com/docs/config-file/config-reference. Quotes below are from
 those pages. What Codex's own code applies or rejects is reported from a reading of
 openai/codex at release rust-v0.156.1 (https://github.com/openai/codex/tree/rust-v0.156.1)
@@ -222,9 +238,11 @@ what runs, on that release.
   which name callers use.
 - `[low] CODEX_IGNORED_KEY` — `sandbox_mode`, `approval_policy`, `mcp_servers`,
   `model_provider`, `notify`, `apps`, `hooks`, `service_tier`, `openai_base_url`,
-  `chatgpt_base_url`. The docs say a file may include "other supported
-  `config.toml` keys ... such as `model`, `model_reasoning_effort`, `sandbox_mode`,
-  `mcp_servers`, and `skills.config`". The code since Codex 0.149 applies only
+  `chatgpt_base_url`. The docs say these "Other session settings, including
+  `sandbox_mode`, `approval_policy`, `model_provider`, and `mcp_servers`," "don't
+  override the parent configuration when placed in a custom agent file", and
+  "Configure MCP servers in the parent session so the agent can use them." The code
+  since Codex 0.149 applies only
   `developer_instructions`, `model`, `model_reasoning_effort`,
   `model_reasoning_summary`, `model_verbosity`, `personality`, and disable-only
   `[features]` and `skills` entries; the other keys parse and are not applied
@@ -232,7 +250,7 @@ what runs, on that release.
   `service_tier`, but the spawn then replaces it with the parent's tier
   (`codex-rs/core/src/agent/child_config.rs`, `apply_spawn_agent_service_tier`; and
   `codex-rs/core/src/agent/control/spawn.rs` on resume), so it is inert too. On sandboxing the docs say
-  "Subagents inherit your current sandbox policy." Older Codex still applies these
+  "Set sandbox and approval controls on the parent session." Older Codex still applies these
   keys, so keep them and report them as inert on 0.149 and later; never propose
   removing them.
 - `[med] CODEX_EFFORT_INVALID` — outside `low`, `medium`, `high`, `xhigh`, `max`,
@@ -249,11 +267,12 @@ what runs, on that release.
   "Reasoning effort ... is not supported for model ..." (reported,
   `codex-rs/core/src/agent/child_config.rs`). Unknown models are not checked,
   because the live catalog is per account.
-- `[med] CODEX_MODEL_RETIRED` — for ChatGPT sign-in: "On October 14, 2026, GPT-5.5
-  will retire from ChatGPT, ChatGPT Work, and Codex on all plans"; "The `gpt-5.4`
-  and `gpt-5.4-mini` models retired from Codex with ChatGPT sign-in on August 31,
-  2026"; "The `gpt-5.2` and `gpt-5.3-codex` models are already deprecated in Codex
-  when you sign in with ChatGPT." API-key use is not affected.
+- `[med] CODEX_MODEL_RETIRED` — for ChatGPT sign-in: "Effective October 14, 2026, at
+  noon PDT (19:00 UTC), GPT-5.5 retires from Codex for users signed in with
+  ChatGPT."; "The `gpt-5.4` and `gpt-5.4-mini` models retired from Codex with
+  ChatGPT sign-in on August 31, 2026"; "The `gpt-5.2` and `gpt-5.3-codex` models
+  are already deprecated in Codex when you sign in with ChatGPT." API-key use is
+  not affected.
 - `[low] CODEX_MODEL_WITHOUT_EFFORT` — "A custom agent file that sets only `model`
   preserves this previously resolved effort. Set `model_reasoning_effort` in the
   file too if the selected model doesn't support that effort or you want a
@@ -268,22 +287,24 @@ what runs, on that release.
   the subagent inherits the parent agent's model and reasoning effort." Values in
   the agent file take precedence. The default model depends on the account; don't
   name a fixed one.
-- Models (subagents page): `gpt-6-sol` — "Start here for demanding agents. It's strongest for
-  ambiguous, multi-step work that needs planning, tool use, validation, and
-  follow-through across a larger context." `gpt-6-luna` — "Use for fast, narrowly
-  scoped agents handling clear, repeatable, or high-volume work."
-- Effort (subagents page): "start with `medium` for GPT-6 Sol, `high` for GPT-6
-  Luna, or `low` for GPT-6 Astra. Adjust for the task using a level the selected
-  model supports." `high`: "Use when an agent needs to trace complex logic, check
+- Models (subagents page): `gpt-6.2-sol` — "Use Sol for everyday agents that plan,
+  use tools, and check their work." `gpt-6-luna` — "Use for fast, narrowly scoped
+  agents handling clear, repeatable, or high-volume work." The models page points
+  demanding projects, such as diagnosing a bug across services, at GPT-6.2 Astra
+  (`gpt-6.2-astra`).
+- Effort (subagents page): "When the parent agent uses GPT-6.2 Astra or GPT-6.2 Sol,
+  start with the same model and reasoning effort for its subagents." "If you select
+  GPT-6 Luna explicitly, start with `high`. For GPT-6 Astra, start with `low`."
+  `high`: "Use when an agent needs to trace complex logic, check
   assumptions, or work through edge cases (for example, reviewer or
   security-focused agents)." `low`: "Use when the task is straightforward and speed
-  matters most." The page's examples run Luna at `high` (explorers, mappers,
-  fixers) and Sol at `medium` (a reviewer, a debugger). The models page adds "Most
-  tasks do not need Max or Ultra." and "Reasoning efforts don't map exactly between
-  model generations"; they do not map to Claude's levels either.
-- So: Sol at medium is the starting point for demanding agents, Luna for narrow,
-  repeatable, high-volume work (at high in the docs' examples), and high effort for
-  reviewer or security agents that trace complex logic, whatever the model.
+  matters most." The models page adds "For GPT-6.2 Astra or GPT-6.2 Sol, start with
+  the effort your client selects and adjust it based on the task." and "Most
+  tasks do not need Max or Ultra." Codex effort levels do not map to Claude's levels.
+- So: a subagent of a GPT-6.2 Astra or Sol parent starts on the parent's model and
+  effort; `gpt-6.2-sol` suits everyday agents, GPT-6.2 Astra demanding projects, Luna
+  narrow, repeatable, high-volume work at high, and high effort suits reviewer or
+  security agents that trace complex logic, whatever the model.
 - Fleet defaults: `[agents] default_subagent_model` ("Default model for spawned
   agents. An explicit spawn model takes precedence.") and
   `default_subagent_reasoning_effort` in `config.toml`, instead of pinning every file.

@@ -13,7 +13,7 @@ than deleting it.
 
 ## Built-in tools
 
-Names as documented at code.claude.com/docs/en/tools-reference (checked 2026-09).
+Names as documented at code.claude.com/docs/en/tools-reference (checked 2026-12-01).
 Claude Code adds tools between releases; a name that is not here is not
 automatically a typo.
 
@@ -30,14 +30,14 @@ default, kept for compatibility)
 
 **Legacy names** you may still meet in older agent files (`LEGACY_TOOL_NAME`): `Task`
 (now `Agent`), `LS` (use `Glob`/`Read`), `NotebookRead` (`Read`), `MultiEdit` (`Edit`),
-`BashOutput` (`Monitor`), `KillShell` (`TaskStop`). Suggest the current name and flag;
-verify against the installed version before deleting anything. (`TaskOutput` is
-deprecated outright and sits on the blacklist below.)
+`BashOutput` (`Monitor`), `KillShell` (`TaskStop`), `TaskOutput` (removed in v2.1.277;
+Claude reads a background task's output file with `Read` instead). Suggest the current
+name and flag; verify against the installed version before deleting anything.
 
 **Never usable by a subagent — flag as dead entries in `tools`** (the documented
 universal blacklist, `DEAD_TOOL_ENTRY`): `AskUserQuestion`, `EndConversation`,
-`EnterPlanMode`, `ExitPlanMode` (unless `permissionMode: plan`), `ScheduleWakeup`,
-`TaskOutput`, `WaitForMcpServers`, `Workflow`.
+`EnterPlanMode`, `ExitPlanMode` (unless `permissionMode: plan`), `propose_skills`,
+`ScheduleWakeup`, `WaitForMcpServers`, `Workflow`.
 
 **`Agent` is conditional, not dead** (`NESTED_AGENT_TOOL`). Nested subagents are on by
 default, up to three layers below the main conversation; at the depth limit, or with
@@ -47,10 +47,13 @@ advice for keeping a subagent from spawning is to omit it. Treat it as a keep-or
 question: keep if the body delegates, drop if it never does.
 
 **Background subagents lose some tools** (`BACKGROUND_STRIPPED`). Subagents run in the
-background by default and then keep only `Read`, `Grep`, `Glob`, `Bash`, `PowerShell`,
-`Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `TodoWrite`, `Skill`,
-`ToolSearch`, `EnterWorktree`, `ExitWorktree`, `Monitor`, `TaskStop`, `SendMessage`,
-`Artifact`. `TaskCreate`/`TaskGet`/`TaskUpdate`/`TaskList`, `ListAgents`, `LSP`,
+background by default and then keep only every MCP tool, `SubagentHandback` if the
+agent reports through that tool, and `Read`, `Grep`, `Glob`, `LSP`, `Bash`,
+`PowerShell`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `TodoWrite`,
+`Skill`, `ToolSearch`, `EnterWorktree`, `ExitWorktree`, `Monitor`, `TaskStop`,
+`SendMessage`, `Artifact`, `ListPlugins`, `ListSkills`, `SearchPlugins`, `SearchSkills`,
+`REPL` (`LSP` from Claude Code v2.1.280).
+`TaskCreate`/`TaskGet`/`TaskUpdate`/`TaskList`, `ListAgents`,
 `ListMcpResourcesTool` and `ReadMcpResourceTool` are removed whether inherited or
 listed, so granting them only helps an agent launched in the foreground.
 

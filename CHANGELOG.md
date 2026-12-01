@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-01 (plugin 0.9.0, writing-tests-that-can-fail 1.1.0, subagent-optimizer 1.4.3)
+
+- `writing-tests-that-can-fail` 1.1.0 adds one rule to its "Prove it can fail" step, where the agent breaks the code on purpose to check that a test notices. An import, syntax or collection error does not count as a kill: the change broke the module and no test caught anything, so the agent reads the failure before it counts the broken copy of the code (a mutant). A mutant counts as killed only when a test fails on its own assertion. The skill's mocking statistic now reads as a share of test commits. Nothing else in the skill's rules changes; its README gains a plainer opening and dated notes under the evidence table.
+- `subagent-optimizer` 1.4.3 corrects these facts. The Codex advice names `gpt-6.2-sol` and the starting model and effort the Codex docs now give. Codex agent-file settings such as `sandbox_mode` and `mcp_servers` do not override the parent configuration. Claude Haiku 5.5 takes all five effort levels and Haiku 4.5 takes none, and the bare `haiku` alias is explained. `propose_skills` is treated as unavailable to subagents, and `TaskOutput` as a legacy name for `Read`. Background subagents keep `LSP`. It now notes when a `model: haiku` agent sets an effort, and its reference notes on Haiku tool search and on the tools background subagents keep are corrected.
+- The trigger eval and the `writing-tests-that-can-fail` eval harness have fixes. In the trigger eval, a run's record now survives a cut-off last line and a resume repairs it. The probe requires plugin-prefixed skill names, and the scorer catches quoted and `tee` write targets, Workflow hand-offs and reads under `/private`. New test samples cover runs that end in an error only or at the budget limit. The harness fixes how it strips regex literals, no longer counts skip markers in test files the agent added, sets the CI worker count and reads hyphenated index keys.
+- The validator reads the plugin icon as XML, fails on a `null` plugins list and strips every code-fence form before counting words. It now fails when a release-date placeholder is left in shipped text. Tests now pin its packaging messages.
+- In the trigger eval's 2026-10-22 record, the names of the two other plugins in the `crowd` field of 39 rows are replaced by the labels `other-plugin-1` and `other-plugin-2`. The counts are unchanged.
+- The plugin version goes to 0.9.0.
+
 ## 2026-10-23 (plugin 0.8.5)
 
 - The listing text now says who the plugin is for: people who run Claude Code or Codex and want to spend fewer tokens. The manifests, the marketplace entry, the Codex listing text and both READMEs lead with that. The skills themselves are unchanged.

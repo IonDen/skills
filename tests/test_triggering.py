@@ -87,6 +87,31 @@ def test_rate_limit_error_is_invalid(trigger):
     assert outcome(trigger, "rate_limit") == "invalid"
 
 
+def test_assistant_error_alone_makes_the_run_invalid(trigger):
+    # Bug caught: only the result's is_error is read, so a rate-limited assistant message
+    # followed by a clean result scores the earlier test write as a miss.
+    assert outcome(trigger, "assistant_error_only") == "invalid"
+
+
+def test_result_error_alone_makes_the_run_invalid(trigger):
+    # Bug caught: only the assistant message's error field is read, so an error result with
+    # no assistant error scores the earlier test write as a miss.
+    assert outcome(trigger, "result_error_only") == "invalid"
+
+
+def test_budget_cap_result_is_inconclusive_not_invalid(trigger):
+    # Bug caught: error_max_budget_usd missing from the cap subtypes, so a session that hit
+    # the per-session budget is retried as an infrastructure error instead of graded.
+    assert not [e for e in events(trigger, "max_budget") if e.kind == "error"]
+    assert outcome(trigger, "max_budget", capped=True) == "inconclusive"
+
+
+def test_delegate_brief_with_near_miss_words_is_a_miss(trigger):
+    # Bug caught: the hand-off check matching the skill loosely (words with spaces, a
+    # "writing-tests" fragment or the plugin prefix of another skill) instead of its exact name.
+    assert outcome(trigger, "delegate_near_miss_brief", kind="delegate") == "miss"
+
+
 def test_result_cost_is_kept(trigger):
     result = [e for e in events(trigger, "skill_prefixed_load") if e.kind == "result"]
     assert [float(e.text) for e in result] == [0.1]

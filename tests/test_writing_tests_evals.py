@@ -2,6 +2,7 @@
 names the one-line bug that would turn it red."""
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -343,8 +344,8 @@ FIXTURE_IDENTIFIERS = ["AccountRepo", "AccountService", "shipping_fee", "FREE_SH
                        "line_total_cents", "invoice.py", "fixture_d_account"]
 
 
-def _skill_text():
-    return [(p, p.read_text()) for p in [SKILL / "SKILL.md", *sorted((SKILL / "references").rglob("*.md"))]]
+def _skill_text(skill=SKILL):
+    return [(p, p.read_text()) for p in [skill / "SKILL.md", *sorted((skill / "references").rglob("*.md"))]]
 
 
 def test_skill_does_not_leak_fixture_answers():
@@ -354,11 +355,65 @@ def test_skill_does_not_leak_fixture_answers():
             assert ident not in text, f"{path.name} mentions {ident}"
 
 
+OWN_PLUGIN = "ionden-skills"
+# a <plugin>:<skill> reference: two kebab-case names joined by one colon, not part of a path, URL or longer token;
+# a leading slash (a slash command, /plugin:skill) still starts one
+SKILL_REFERENCE = re.compile(r"(?<![\w.:/-])/?([a-z][a-z0-9]*(?:-[a-z0-9]+)*):([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?![\w:/-])")
+# the same shape, but not skills: Node's built-in test runner, and the pytest section of setup.cfg
+NOT_SKILL_REFERENCES = {"node:test", "tool:pytest"}
+
+
+def _dependency_problems(files):
+    problems = []
+    for path, text in files:
+        for word in ("REQUIRED BACKGROUND", "python-ml-testing", "/Users/"):
+            if word in text:
+                problems.append(f"{path.name} contains {word!r}")
+        for m in SKILL_REFERENCE.finditer(text):
+            ref = f"{m.group(1)}:{m.group(2)}"
+            if m.group(1) != OWN_PLUGIN and ref not in NOT_SKILL_REFERENCES:
+                problems.append(f"{path.name} refers to {ref}")
+    return problems
+
+
 def test_skill_has_no_hard_dependency_or_private_pointer():
     # Bug: a public install breaks on a missing skill, or points at an unpublished one.
-    for path, text in _skill_text():
-        for word in ("REQUIRED BACKGROUND", "superpowers", "python-ml-testing", "/Users/"):
-            assert word not in text, f"{path.name} contains {word!r}"
+    assert _dependency_problems(_skill_text()) == []
+
+
+@pytest.mark.parametrize("plant, problem", [
+    ("Load `foo-plugin:some-skill` first.", "refers to foo-plugin:some-skill"),
+    ("Load foo-plugin:some-skill first.", "refers to foo-plugin:some-skill"),
+    ("Load `foo:brainstorm` first.", "refers to foo:brainstorm"),
+    ("Then foo:brainstorm, then the tests.", "refers to foo:brainstorm"),
+    ("Run /foo-plugin:some-skill first.", "refers to foo-plugin:some-skill"),
+    ("Run `/foo-plugin:some-skill` first.", "refers to foo-plugin:some-skill"),
+    ("Use node:other for it.", "refers to node:other"),
+    ("Set tool:other-skill there.", "refers to tool:other-skill"),
+    ("**REQUIRED BACKGROUND:** read the other skill.", "contains 'REQUIRED BACKGROUND'"),
+    ("Pair it with python-ml-testing.", "contains 'python-ml-testing'"),
+    ("See /Users/someone/notes.md.", "contains '/Users/'"),
+])
+def test_dependency_check_flags_a_planted_reference(tmp_path, plant, problem):
+    # Bug: the guard misses a skill from another plugin (or a private pointer), so the check above passes on it.
+    copy = shutil.copytree(SKILL, tmp_path / "skill")
+    (copy / "SKILL.md").write_text((copy / "SKILL.md").read_text() + f"\n{plant}\n")
+    assert _dependency_problems(_skill_text(copy)) == [f"SKILL.md {problem}"]
+
+
+def test_dependency_check_allows_this_plugins_own_skills(tmp_path):
+    # Bug: the guard flags every plugin:skill reference, so the skill cannot point at its own plugin's skills.
+    copy = shutil.copytree(SKILL, tmp_path / "skill")
+    (copy / "SKILL.md").write_text((copy / "SKILL.md").read_text() + "\nSee `ionden-skills:skill-optimizer`.\n")
+    assert _dependency_problems(_skill_text(copy)) == []
+
+
+def test_dependency_check_allows_node_test_and_tool_pytest(tmp_path):
+    # Bug: the exemption list loses an entry, so Node's test runner or the setup.cfg pytest section reads as a skill.
+    copy = shutil.copytree(SKILL, tmp_path / "skill")
+    (copy / "SKILL.md").write_text((copy / "SKILL.md").read_text()
+                                   + "\nImport `node:test`; in setup.cfg use [tool:pytest].\n")
+    assert _dependency_problems(_skill_text(copy)) == []
 
 
 def test_skill_body_sections_and_budget():

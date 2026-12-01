@@ -1,6 +1,7 @@
 """Prompts, fixtures and workspaces of the trigger eval."""
 import json
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -72,10 +73,22 @@ def test_snippet2_arm_writes_the_second_snippet(trigger_runner, tmp_path):
     assert (TRIG / "snippet2.md").read_text(encoding="utf-8") != (TRIG / "snippet.md").read_text(encoding="utf-8")
 
 
-def test_workspace_has_no_ancestor_claude_md(trigger_runner, tmp_path):
+def test_workspace_has_no_ancestor_claude_md(trigger_runner):
+    # Bug caught: the session's workspace placed outside the system temp folder (for example
+    # inside the repo), or a CLAUDE.md / AGENTS.md above that temp folder, so instructions the
+    # prompt never gave leak into every session. The workspace checked is the one run_cell
+    # really hands the session, not a pytest tmp_path, which --basetemp can move elsewhere.
     p = prompts()["prompts"][0]
-    ws = trigger_runner.prepare_workspace(p, "current", tmp_path / "ws")
-    for parent in ws.parents:
+    seen = []
+
+    def launch(cmd, cwd, stop, timeout):
+        seen.append(Path(cwd))
+        return [], False
+    trigger_runner.run_cell(trigger_runner.Cell(p["id"], "current", "sonnet", 0), p, launch, [], [], "test")
+    ws = seen[0]
+    tmp = Path(tempfile.gettempdir()).resolve()
+    assert ws.resolve().is_relative_to(tmp), (ws, tmp)
+    for parent in [*ws.parents, *ws.resolve().parents]:
         assert not (parent / "CLAUDE.md").exists() and not (parent / "AGENTS.md").exists(), parent
 
 

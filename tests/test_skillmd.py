@@ -145,6 +145,20 @@ REPO = Path(__file__).resolve().parent.parent
 REAL_SKILLS = sorted(REPO.glob("plugins/ionden-skills/skills/*/SKILL.md")) + sorted(REPO.glob("evals/*/fixtures/*/SKILL.fixture.md"))
 
 
+def test_real_skills_holds_every_shipped_skill():
+    # Bug caught: a wrong shipped-skills glob (a moved plugin folder, a typo) shrinks the
+    # two parametrized real-skill tests below to fewer files, or none, and they still pass.
+    # The plugin ships 3 skills (skill-optimizer, subagent-optimizer, writing-tests-that-can-fail).
+    assert len([p for p in REAL_SKILLS if p.name == "SKILL.md"]) >= 3, REAL_SKILLS
+
+
+def test_real_skills_holds_every_fixture_skill():
+    # Bug caught: a wrong fixture glob drops the eval fixture skills from the same tests
+    # while the shipped ones keep them green. 3 fixtures when this was written
+    # (lean, release-checklist, vague-description).
+    assert len([p for p in REAL_SKILLS if p.name == "SKILL.fixture.md"]) >= 3, REAL_SKILLS
+
+
 @pytest.mark.parametrize("path", REAL_SKILLS, ids=lambda p: str(p.relative_to(REPO)))
 def test_every_literal_of_a_real_skill_is_found_in_it(skillmd, path):
     # Bug caught: a freeze that records a literal the gate cannot find in the same

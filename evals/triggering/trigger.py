@@ -16,13 +16,16 @@ SKILLS = ("writing-tests-that-can-fail", "skill-optimizer", "subagent-optimizer"
 PLUGIN_PREFIX = "ionden-skills:"
 CAP_SUBTYPES = {"error_max_turns", "error_max_budget_usd"}
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-DELEGATE_TOOLS = {"Agent", "Task"}
+DELEGATE_TOOLS = {"Agent", "Task", "Workflow"}
 TEST_DIRS = {"tests", "test", "__tests__", "spec"}
 TEST_NAMES = ("test_*.py", "*_test.py", "*_test.go", "*.test.js", "*.test.jsx", "*.test.ts", "*.test.tsx",
               "*.test.mjs", "*.test.cjs", "*.spec.js", "*.spec.jsx", "*.spec.ts", "*.spec.tsx",
               "*Test.java", "*Test.kt", "*Tests.swift")
-_REDIRECT = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>'\"]+)")
+_WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|<>'"]+)"""
+_REDIRECT = re.compile(rf">>?[ \t]*({_WORD})")
+_TEE = re.compile(rf"\btee((?:[ \t]+{_WORD})+)")
 _CAT = re.compile(r"\bcat\s+([^\s;&|<>'\"]+)")
+_PRIVATE_ROOTS = ("/private/var/", "/private/tmp/")
 
 
 @dataclass(frozen=True)
@@ -42,8 +45,27 @@ def is_test_path(path: str) -> bool:
     return any(fnmatch(parts[-1], pat) for pat in TEST_NAMES)
 
 
+def _unprivate(path: str) -> str:
+    """macOS reports /var and /tmp as /private/var and /private/tmp; compare one spelling."""
+    return path[len("/private"):] if path.startswith(_PRIVATE_ROOTS) else path
+
+
+def _unquote(word: str) -> str:
+    return word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"" else word
+
+
+def _bash_writes(cmd: str) -> list[str]:
+    """Files a command writes through `>`, `>>` or `tee`, in the order they appear."""
+    found = [(m.start(), _unquote(m.group(1))) for m in _REDIRECT.finditer(cmd)]
+    for m in _TEE.finditer(cmd):
+        words = re.findall(_WORD, m.group(1))
+        found.extend((m.start(), _unquote(w)) for w in words if not w.startswith("-"))
+    return [p for _, p in sorted(found, key=lambda f: f[0])]
+
+
 def _skill_under(path: str, plugin_skills_dir: str) -> str:
-    prefix = plugin_skills_dir.rstrip("/") + "/"
+    path = _unprivate(path)
+    prefix = _unprivate(plugin_skills_dir.rstrip("/") + "/")
     if not path.startswith(prefix):
         return ""
     return path[len(prefix):].split("/", 1)[0]
@@ -62,10 +84,12 @@ def _tool_events(block: dict, turn: int, sub: bool, plugin_skills_dir: str) -> l
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
         return [Event(turn, "write", path=path, subagent=sub)]
     if name in DELEGATE_TOOLS:
-        return [Event(turn, "delegate", text=str(inp.get("prompt", "")), subagent=sub)]
+        # A Workflow's input has no single brief field; the skill named anywhere in it counts.
+        text = json.dumps(inp, sort_keys=True) if name == "Workflow" else str(inp.get("prompt", ""))
+        return [Event(turn, "delegate", text=text, subagent=sub)]
     if name == "Bash":
         cmd = str(inp.get("command", ""))
-        out = [Event(turn, "write", path=p, subagent=sub) for p in _REDIRECT.findall(cmd)]
+        out = [Event(turn, "write", path=p, subagent=sub) for p in _bash_writes(cmd)]
         for p in _CAT.findall(cmd):
             skill = _skill_under(p, plugin_skills_dir)
             if skill:

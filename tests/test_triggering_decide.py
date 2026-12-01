@@ -47,11 +47,6 @@ def test_gap_counts_delegate_prompts(decide, crit):
     assert decide.gap(rs, WT, crit=crit)["gap"] is True
 
 
-def test_gap_excludes_invalid_and_na_from_reps(decide, crit):
-    rs = reps("a", ["miss", "miss", "invalid"]) + reps("b", ["miss", "hit", "n/a"])
-    assert decide.gap(rs, WT, crit=crit)["prompts"] == ["a"]
-
-
 def test_gap_only_looks_at_the_named_skill_and_arm(decide, crit):
     rs = []
     for p in ("a", "b", "c"):
@@ -96,6 +91,30 @@ def test_ship_uses_decision_model_only(decide, crit):
 
 
 ok_pairs = [3, 3, 3, 3], [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("unscored", ["invalid", "n/a", "inconclusive"])
+def test_ship_ignores_an_all_unscored_new_arm(decide, crit, unscored):
+    # Bug caught: ship counting unscored runs (no SCORED filter, or one that drops only
+    # "invalid"), so prompts the new arm never scored count as 0-hit regressions.
+    rs = []
+    for p in ("p0", "p1", "p2", "p3"):
+        rs += reps(p, ["hit"] * 3, arm="current") + reps(p, [unscored] * 3, arm="candidate")
+    out = decide.ship(rs, WT, "candidate", "current", crit)
+    assert (out["net_improved"], out["pooled_delta"], out["ship"]) == (0, 0, False)
+
+
+@pytest.mark.parametrize("unscored", ["invalid", "n/a", "inconclusive"])
+def test_ship_does_not_count_wins_over_prompts_the_old_arm_never_scored(decide, crit, unscored):
+    # Bug caught: without the SCORED filter, prompts where the old arm has only unscored runs
+    # count as 0 old hits, so two of them lift net +2 / pooled +6 to net +4 / pooled +12 and ship.
+    rs = []
+    for p in ("p0", "p1"):  # scored on both arms: net +2, pooled +6, below the registered +3 / +6
+        rs += reps(p, ["hit"] * 3, arm="candidate") + reps(p, ["miss"] * 3, arm="current")
+    for p in ("p2", "p3"):  # the old arm never scored these
+        rs += reps(p, ["hit"] * 3, arm="candidate") + reps(p, [unscored] * 3, arm="current")
+    out = decide.ship(rs, WT, "candidate", "current", crit)
+    assert (out["net_improved"], out["pooled_delta"], out["ship"]) == (2, 6, False)
 
 
 def test_ship_blocked_by_one_opus_false_load(decide, crit):

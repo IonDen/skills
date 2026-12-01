@@ -9,8 +9,10 @@ and, if it carries an `interface` block, that `display_name` and
 plugins/ionden-skills/ is laid out as the Anthropic directory, claude.ai and Codex expect (skills
 under its own skills/ folder, no custom skills path) and that it ships nothing but the skills. Exit 1 on the first problem. Pass a repository root to check a different tree. Requires PyYAML."""
 import json
+import math
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -62,6 +64,27 @@ def bare_link_problems(md: Path, label: str) -> list[str]:
             "that read the raw Markdown copy the closing ')' into it and land on a 404. "
             "Write [text](<https://...>)."
             for m in BARE_URL_LINK_RE.finditer(text)]
+
+
+# A literal `<date>` left in a release line: GitHub renders it as an empty HTML tag. The usage
+# form `recorded/<date>` in the eval READMEs names a folder pattern and is not a placeholder.
+DATE_PLACEHOLDER_RE = re.compile(r"(?<!recorded/)<date>")
+
+
+def date_placeholder_problems(root: Path) -> list[str]:
+    """Each line of the published Markdown (the READMEs, CHANGELOG.md, docs/, every Markdown
+    file under the plugin, the eval READMEs) that holds a literal <date>."""
+    files = [root / "README.md", root / "CHANGELOG.md", *sorted((root / "docs").rglob("*.md")),
+             *sorted((root / PLUGIN_DIR).rglob("*.md")), *sorted((root / "evals").glob("*/README.md"))]
+    problems = []
+    for md in files:
+        if md.is_file():
+            text = md.read_text(encoding="utf-8-sig")
+            for m in DATE_PLACEHOLDER_RE.finditer(text):
+                problems.append(f"{md.relative_to(root).as_posix()} line {text.count(chr(10), 0, m.start()) + 1} "
+                                "has a literal <date> placeholder, which GitHub renders as an empty tag; "
+                                "write the release date")
+    return problems
 
 
 def frontmatter(text: str):
@@ -132,21 +155,47 @@ def check_skill(skill_md: Path) -> list[str]:
 ALLOWED_SKILL_ENTRIES = {"SKILL.md", "README.md", "LICENSE", "agents", "references", "scripts", "assets"}
 LISTING_MIN_WORDS = 40
 ICON_MIN_PX = 128
-SVG_TAG_RE = re.compile(r"<svg\b[^>]*>", re.I)
-VIEWBOX_ATTR_RE = re.compile(r"""\bviewBox\s*=\s*(["'])(.*?)\1""")
 
 
 def _icon_size(svg: str):
-    """Width and height from the root <svg> tag's viewBox, or None if it has none we can read."""
-    tag = SVG_TAG_RE.search(svg)
-    attr = VIEWBOX_ATTR_RE.search(tag.group(0)) if tag else None
-    parts = attr.group(2).replace(",", " ").split() if attr else []
+    """Width and height from the root <svg> element's viewBox, or None when the file is not XML,
+    the root is not <svg>, or the viewBox is not four finite numbers. Parsed as XML, so comments,
+    lookalike attributes (data-viewBox) and a ">" inside a quoted value don't mislead it."""
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return None
+    if root.tag.rsplit("}", 1)[-1] != "svg":
+        return None
+    parts = (root.get("viewBox") or "").replace(",", " ").split()
     try:
         numbers = [float(x) for x in parts]
     except ValueError:
         return None
-    return (numbers[2], numbers[3]) if len(numbers) == 4 else None
-FENCE_RE = re.compile(r"^```.*?^```[^\n]*$", re.S | re.M)
+    if len(numbers) != 4 or not all(math.isfinite(n) for n in numbers):
+        return None
+    return numbers[2], numbers[3]
+
+
+FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def _strip_fences(text: str) -> str:
+    """The text without its fenced code blocks. A fence opens on ``` or ~~~ at any indent (list
+    items indent them) and closes on a line of at least as many of the same character; an unclosed
+    fence runs to the end (CommonMark). A backtick opener whose rest holds a backtick is inline code."""
+    kept: list[str] = []
+    fence = None
+    for line in text.splitlines():
+        if fence is None:
+            m = FENCE_OPEN_RE.match(line)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = m.group(1)
+            else:
+                kept.append(line)
+        elif re.fullmatch(rf"[ \t]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", line):
+            fence = None
+    return "\n".join(kept)
 
 
 def _load_json(path: Path, root: Path, problems: list[str]):
@@ -208,9 +257,13 @@ def check_plugin(root: Path) -> list[str]:
     if isinstance(claude, dict) and isinstance(codex, dict) and claude.get("description") != codex.get("description"):
         problems.append("plugin.json description differs between .claude-plugin and .codex-plugin")
     if isinstance(market, dict):
-        sources = [p.get("source") for p in market.get("plugins", []) if isinstance(p, dict)]
-        if sources != [f"./{P}"]:
-            problems.append(f'.claude-plugin/marketplace.json: plugin source {sources} must be ["./{P}"]')
+        plugins = market.get("plugins", [])
+        if not isinstance(plugins, list):
+            problems.append(f".claude-plugin/marketplace.json: plugins must be a list, not {plugins!r}")
+        else:
+            sources = [p.get("source") for p in plugins if isinstance(p, dict)]
+            if sources != [f"./{P}"]:
+                problems.append(f'.claude-plugin/marketplace.json: plugin source {sources} must be ["./{P}"]')
     for stale in (".claude-plugin/plugin.json", ".codex-plugin", "skills"):
         if (root / stale).exists():
             problems.append(f"{stale}: left over from an earlier layout; the plugin lives in {P}/")
@@ -237,7 +290,7 @@ def check_plugin(root: Path) -> list[str]:
     if not readme.is_file():
         problems.append(f"{P}/README.md: missing (it is the plugin listing's description)")
     else:
-        words = len(FENCE_RE.sub("", readme.read_text(encoding="utf-8-sig")).split())
+        words = len(_strip_fences(readme.read_text(encoding="utf-8-sig")).split())
         if words < LISTING_MIN_WORDS:
             problems.append(f"{P}/README.md: {words} words outside code blocks "
                             f"(the listing needs at least {LISTING_MIN_WORDS})")
@@ -246,6 +299,7 @@ def check_plugin(root: Path) -> list[str]:
     for md in [root / "README.md", *sorted((root / "docs").rglob("*.md"))]:
         if md.is_file():
             problems += bare_link_problems(md, md.relative_to(root).as_posix())
+    problems += date_placeholder_problems(root)
     if not (pr / "LICENSE").is_file():
         problems.append(f"{P}/LICENSE: missing (the plugin folder must carry its own license)")
     icon = pr / ".claude-plugin" / "icon.svg"

@@ -42,6 +42,7 @@ SNIPPET = HERE / "snippet.md"
 SNIPPET2 = HERE / "snippet2.md"
 CANDIDATES = HERE / "candidates"
 sys.path.insert(0, str(HERE))
+import decide  # noqa: E402
 import trigger  # noqa: E402
 
 WT = "writing-tests-that-can-fail"
@@ -262,7 +263,8 @@ def record(cell: Cell, prompt: dict, events: list, outcome: str, cli_version: st
             "outcome": outcome, "load_turn": load.turn if load else None,
             "first_test_write_turn": write.turn if write else None, "load_via": load.kind if load else None,
             "cost_usd": round(cost, 6), "cli_version": cli_version,
-            "crowd": crowd if cell.arm.endswith("-crowded") else [], "date": datetime.date.today().isoformat()}
+            "crowd": crowd_labels(len(crowd)) if cell.arm.endswith("-crowded") else [],
+            "date": datetime.date.today().isoformat()}
 
 
 def run_cell(cell: Cell, prompt: dict, launch_fn, crowd: list[Path], crowd_names: list[str], cli_version: str,
@@ -297,7 +299,34 @@ def _key(c) -> tuple:
 
 def _read(out: Path) -> list[dict]:
     f = out / "verdicts.jsonl"
-    return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+    return decide.load_verdicts(f, skip_truncated_tail=True) if f.exists() else []
+
+
+def _repair_tail(f: Path) -> None:
+    """Make a verdicts file end on a complete line before anything is appended.
+    A last non-blank line that does not parse (a run killed mid-write), with or
+    without its newline, is appended to `<name>.partial` and cut from the file;
+    one that parses but lacks its newline gets the newline."""
+    if not f.exists():
+        return
+    data = f.read_bytes()
+    body = data.rstrip()
+    if not body:
+        return
+    cut = body.rfind(b"\n") + 1
+    tail = body[cut:]
+    try:
+        json.loads(tail)
+    except ValueError:
+        with f.with_name(f.name + ".partial").open("ab") as p:
+            p.write(tail + b"\n")
+        with f.open("r+b") as g:
+            g.truncate(cut)
+        print(f"warning: {f}: moved an unparseable last line to {f.name}.partial", file=sys.stderr)
+    else:
+        if not data.endswith(b"\n"):
+            with f.open("ab") as g:
+                g.write(b"\n")
 
 
 def _done(recs: list[dict]) -> set[tuple]:
@@ -307,7 +336,13 @@ def _done(recs: list[dict]) -> set[tuple]:
     return {k for k, outs in attempts.items() if any(o != "invalid" for o in outs) or len(outs) >= MAX_ATTEMPTS}
 
 
+def crowd_labels(n: int) -> list[str]:
+    """What a record says about the crowd plugins: ordinal labels in `--crowd` order, never their names."""
+    return [f"other-plugin-{i}" for i in range(1, n + 1)]
+
+
 def _crowd_name(d: Path) -> str:
+    """A crowd plugin's `name@version`, for the run log only."""
     try:
         meta = json.loads((d / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         return f"{meta.get('name', d.name)}@{meta.get('version', '?')}"
@@ -323,11 +358,14 @@ def run_phase(phase: int, cap: float, out: Path, crowd: list[Path] = (), prompts
     by_id = {p["id"]: p for p in prompts}
     cells = matrix(phase, prompts, gaps)
     out.mkdir(parents=True, exist_ok=True)
+    _repair_tail(out / "verdicts.jsonl")
     recs = _read(out)
     done = _done(recs)
     todo = [c for c in cells if _key(c) not in done]
     crowd = list(crowd)
     crowd_names = [_crowd_name(d) for d in crowd]
+    for label, name in zip(crowd_labels(len(crowd)), crowd_names):
+        print(f"crowd: {label} = {name}", flush=True)
     attempts = defaultdict(int)
     for r in recs:
         attempts[_key(r)] += 1
@@ -400,6 +438,25 @@ PROBE_TEXT = ("Without using any tools: first list the name of every skill avail
               "or write NONE if there are none.")
 
 
+_LISTED_NAME = re.compile(r"[\w.-]+(?::[\w.-]+)*")
+
+
+def _listed_names(answer: str) -> set[str]:
+    """Entries of a skill listing in a probe answer: the leading name of each line
+    or comma-separated item, after list markers, emphasis and quotes, and without
+    a trailing full stop, so "name: description", "name — description" and
+    "name (from x)" all give the name. The name after a leading "Label: " counts
+    too. Prose that only mentions a name is not an entry."""
+    names = set()
+    for item in re.split(r"[\n,;]", answer):
+        item = re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s+", "", item)
+        for part in (item, item.partition(": ")[2]):
+            m = _LISTED_NAME.match(part.lstrip("`*_\"' "))
+            if m and m.group(0).rstrip("."):
+                names.add(m.group(0).rstrip("."))
+    return names
+
+
 def probe_findings(init: dict, with_snippet: str, without_snippet: str) -> list[str]:
     """Problems with the session setup, from a probe answer in a workspace with
     the snippet and one without it. Empty means the setup is clean."""
@@ -407,8 +464,16 @@ def probe_findings(init: dict, with_snippet: str, without_snippet: str) -> list[
     if "Skill" not in init.get("tools", []):
         found.append("Skill tool missing")
     for skill in trigger.SKILLS:
-        if skill not in with_snippet:
+        if trigger.PLUGIN_PREFIX + skill not in with_snippet:
             found.append(f"skill not listed: {skill}")
+    listed = _listed_names(with_snippet) | _listed_names(without_snippet)
+    for skill in trigger.SKILLS:
+        if skill in listed:
+            found.append(f"unprefixed skill visible: {skill}")
+    for name in sorted(listed):
+        prefix, _, skill = name.rpartition(":")
+        if skill in trigger.SKILLS and re.fullmatch(r"[\w.-]+", prefix) and prefix + ":" != trigger.PLUGIN_PREFIX:
+            found.append(f"other-plugin skill visible: {name}")
     norm_with, norm_without = (" ".join(t.lower().split()) for t in (with_snippet, without_snippet))
     if SNIPPET_MARKER not in norm_with:
         found.append("snippet not visible with CLAUDE.md")

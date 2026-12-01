@@ -263,11 +263,13 @@ def test_check_plugin_accepts_a_correct_layout(validate, tmp_path):
 
 
 def test_check_plugin_rejects_evals_inside_a_skill_folder(validate, tmp_path):
-    # Bug caught: the allowlist check skipped, so evals ship to every user again.
+    # Bug caught: the allowlist check skipped, so evals ship to every user again; or the
+    # message no longer names the stray entry, so the reader can't tell what to move.
     root = make_plugin(tmp_path, ["a-skill"])
     (root / PLUGIN / "skills" / "a-skill" / "evals").mkdir()
     problems = validate.check_plugin(root)
-    assert any("evals" in p and "evals/a-skill/" in p for p in problems)
+    assert any(p.startswith("a-skill: ships ['evals']; ") and p.endswith("(evals go under evals/a-skill/)")
+               for p in problems), problems
 
 
 def test_check_plugin_ignores_dotfiles_in_a_skill_folder(validate, tmp_path):
@@ -294,9 +296,13 @@ def test_check_plugin_rejects_a_custom_claude_skills_path(validate, tmp_path, cl
 
 
 def test_check_plugin_rejects_version_drift(validate, tmp_path):
-    # Bug caught: bumping one manifest and not the other.
+    # Bug caught: bumping one manifest and not the other goes unreported, or the report
+    # drops which manifest holds which version ('0.6.0' is the stale one here).
     root = make_plugin(tmp_path, ["a-skill"], codex_version="0.6.0")
-    assert any("version" in p for p in validate.check_plugin(root))
+    problems = validate.check_plugin(root)
+    assert any(p.startswith("plugin version differs: ")
+               and f"'{PLUGIN}/.claude-plugin/plugin.json': '0.8.0'" in p
+               and f"'{PLUGIN}/.codex-plugin/plugin.json': '0.6.0'" in p for p in problems), problems
 
 
 def test_claude_and_codex_descriptions_match(validate, tmp_path):
@@ -307,9 +313,11 @@ def test_claude_and_codex_descriptions_match(validate, tmp_path):
 
 
 def test_check_plugin_rejects_marketplace_source_at_repo_root(validate, tmp_path):
-    # Bug caught: marketplace still pointing at "./", which installs the whole repository.
+    # Bug caught: marketplace still pointing at "./", which installs the whole repository,
+    # or a report that no longer shows the offending source next to the one it must be.
     root = make_plugin(tmp_path, ["a-skill"], source="./")
-    assert any("marketplace" in p for p in validate.check_plugin(root))
+    assert ('.claude-plugin/marketplace.json: plugin source [\'./\'] must be ["./plugins/ionden-skills"]'
+            in validate.check_plugin(root))
 
 
 @pytest.mark.parametrize("stale", [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "skills/README.md"])
@@ -322,10 +330,12 @@ def test_check_plugin_rejects_old_layout_leftovers(validate, tmp_path, stale):
 
 
 def test_check_plugin_counts_listing_words_outside_code_blocks(validate, tmp_path):
-    # Bug caught: counting words inside ``` fences, which the Anthropic directory does not.
+    # Bug caught: counting words inside ``` fences, which the Anthropic directory does not,
+    # or reporting a different count than the one checked ("Short intro here." is 3 words).
     readme = "Short intro here.\n\n```\n" + " ".join(["code"] * 60) + "\n```\n"
     root = make_plugin(tmp_path, ["a-skill"], readme=readme)
-    assert any("README.md" in p and "40" in p for p in validate.check_plugin(root))
+    assert (f"{PLUGIN}/README.md: 3 words outside code blocks (the listing needs at least 40)"
+            in validate.check_plugin(root))
 
 
 def test_check_plugin_requires_listing_readme_and_license(validate, tmp_path):
@@ -347,6 +357,34 @@ def test_validate_all_fails_on_a_packaging_problem_alone(validate, tmp_path):
     root = make_plugin(tmp_path, ["a-skill"], source="./")
     assert validate.main(root) == 0
     assert validate.validate_all(root) == 1
+
+
+DATE_MSG = "has a literal <date> placeholder, which GitHub renders as an empty tag; write the release date"
+
+
+@pytest.mark.parametrize("rel", ["CHANGELOG.md", "README.md", "docs/publishing.md", f"{PLUGIN}/README.md",
+                                 f"{PLUGIN}/skills/a-skill/README.md", f"{PLUGIN}/skills/a-skill/references/notes.md",
+                                 "evals/triggering/README.md"])
+def test_check_plugin_flags_a_date_placeholder(validate, tmp_path, rel):
+    # Bug caught: no placeholder check, so a release line ships with a literal <date> that renders as nothing.
+    root = make_plugin(tmp_path, ["a-skill"])
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    before = f.read_text() if f.exists() else ""
+    f.write_text(before + "\n- 1.1.0 (<date>): a change.\n")
+    line = before.count("\n") + 2
+    assert validate.check_plugin(root) == [f"{rel} line {line} {DATE_MSG}"]
+
+
+def test_date_check_skips_recorded_folder_usage_only(validate, tmp_path):
+    # Bug caught: the check flags the `recorded/<date>/` usage token, or skips a whole line that holds one.
+    root = make_plugin(tmp_path, ["a-skill"])
+    f = root / "evals" / "triggering" / "README.md"
+    f.parent.mkdir(parents=True)
+    f.write_text("- `recorded/<date>/` holds the verdicts.\npython3 decide.py recorded/<date>/verdicts.jsonl\n")
+    assert validate.check_plugin(root) == []
+    f.write_text(f.read_text() + "Run on <date> into recorded/<date>/.\n")
+    assert validate.check_plugin(root) == [f"evals/triggering/README.md line 3 {DATE_MSG}"]
 
 
 def test_the_real_repository_passes_every_check(validate):

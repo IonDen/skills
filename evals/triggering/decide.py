@@ -22,8 +22,21 @@ def load_criteria() -> dict:
     return json.loads((HERE / "criteria.json").read_text(encoding="utf-8"))
 
 
-def load_verdicts(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+def load_verdicts(path: Path, *, skip_truncated_tail: bool = False) -> list[dict]:
+    """One record per non-blank line; a line that does not parse raises. With
+    skip_truncated_tail (the runner's resume path only), a last line that does
+    not parse (a run killed mid-write) is skipped with a warning on stderr."""
+    lines = [(n, line) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if line.strip()]
+    records = [json.loads(line) for _, line in lines[:-1]]
+    if lines:
+        n, last = lines[-1]
+        try:
+            records.append(json.loads(last))
+        except json.JSONDecodeError as e:
+            if not skip_truncated_tail:
+                raise
+            print(f"warning: {path}: skipping unparseable last line {n} ({e})", file=sys.stderr)
+    return records
 
 
 def _should(records: list[dict], skill: str, arm: str, model: str) -> dict[str, list[str]]:
